@@ -5,6 +5,7 @@
 
 #include <Adafruit_NeoPixel.h>  // For controlling LED
 #include <WiFi.h>
+#include <PubSubClient.h>
 #include <WiFiUdp.h>
 
 #include <Adafruit_SSD1306.h>
@@ -30,6 +31,14 @@ void my_disp_flush(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t *color
 void my_touchpad_read(lv_indev_drv_t *indev_driver, lv_indev_data_t *data);
 void initBacklight();
 void ledTestTask(void *pvParameters);
+void mqttCallback(char* topic, byte* payload, unsigned int length);
+void mqttReconnect();
+
+// MQTT
+WiFiClient espClient;
+PubSubClient mqtt(espClient);
+unsigned long lastMqttReconnect = 0;
+bool mqttTemperatureUpdate = false;  // flag to avoid echo-back
 
 // I2C pins for the touch screen
 #define TP_I2C_SDA_PIN 6
@@ -173,6 +182,8 @@ int lightValue = 50;   // 0-100
 //****************************************************SETUP****************************************************
 void setup() {
   Serial.begin(115200);
+  delay(2000);  // Wait for serial monitor to connect
+  Serial.println("=== CrowPanel 1.28 Thermostat ===");
 
   pinMode(POWER_LIGHT_PIN, OUTPUT);   
   digitalWrite(POWER_LIGHT_PIN, LOW); 
@@ -257,6 +268,10 @@ void setup() {
   Serial.println("Settings completed, ready to connect to WiFi...");
   connectWiFi();
 
+  // MQTT setup
+  mqtt.setServer(mqtt_server, mqtt_port);
+  mqtt.setCallback(mqttCallback);
+
   // After WiFi is connected, get the IP address of the Advance device
   if (WiFi.status() == WL_CONNECTED) {
     Serial.println("WiFi connected successfully, preparing for UDP communication...");
@@ -269,6 +284,16 @@ void setup() {
 void loop() {
   lv_timer_handler(); /* let the GUI do its work */
   delay(5);
+
+  // MQTT maintenance
+  if (!mqtt.connected()) {
+    unsigned long now = millis();
+    if (now - lastMqttReconnect > 5000) {
+      lastMqttReconnect = now;
+      mqttReconnect();
+    }
+  }
+  mqtt.loop();
 }
 
 //  WiFi connection function
@@ -292,6 +317,54 @@ void connectWiFi() {
     Serial.println(WiFi.localIP());
   } else {
     Serial.println("\nFailed to connect to WiFi");
+  }
+}
+
+// MQTT callback — receives messages from Home Assistant
+void mqttCallback(char* topic, byte* payload, unsigned int length) {
+  String msg;
+  for (unsigned int i = 0; i < length; i++) {
+    msg += (char)payload[i];
+  }
+  Serial.printf("MQTT [%s]: %s\n", topic, msg.c_str());
+
+  if (String(topic) == "ha/thermostat/current_temp") {
+    // Update current temp — for now just log it
+    float temp = msg.toFloat();
+    Serial.printf("HA current temp: %.1f\n", temp);
+  }
+  else if (String(topic) == "ha/thermostat/target_temp") {
+    float temp = msg.toFloat();
+    if (!mqttTemperatureUpdate) {
+      // Convert Fahrenheit to arc value (0-200 range)
+      // Adjust this mapping to match your arc range
+      int arcVal = (int)temp;
+      lv_arc_set_value(ui_TempArc, arcVal);
+      char tempText[8];
+      snprintf(tempText, sizeof(tempText), " %d°", arcVal);
+      lv_label_set_text(ui_TempNum, tempText);
+    }
+    mqttTemperatureUpdate = false;
+  }
+  else if (String(topic) == "ha/thermostat/mode") {
+    Serial.printf("HA mode: %s\n", msg.c_str());
+  }
+  else if (String(topic) == "ha/thermostat/action") {
+    Serial.printf("HA action: %s\n", msg.c_str());
+  }
+}
+
+void mqttReconnect() {
+  Serial.print("MQTT connecting...");
+  if (mqtt.connect("crowpanel128", mqtt_user, mqtt_pass)) {
+    Serial.println("connected!");
+    mqtt.publish("ha/thermostat/status", "online");
+    mqtt.subscribe("ha/thermostat/current_temp");
+    mqtt.subscribe("ha/thermostat/target_temp");
+    mqtt.subscribe("ha/thermostat/mode");
+    mqtt.subscribe("ha/thermostat/action");
+  } else {
+    Serial.printf("failed, rc=%d\n", mqtt.state());
   }
 }
 
@@ -399,6 +472,14 @@ void tempArcEventCb(lv_event_t *e) {
 
   // Control servo (only use 0-180 range)
   updateServoByTemperature(value);
+
+  // Publish to Home Assistant via MQTT
+  if (mqtt.connected()) {
+    mqttTemperatureUpdate = true;
+    char payload[8];
+    snprintf(payload, sizeof(payload), "%d", value);
+    mqtt.publish("ha/thermostat/set_temp", payload);
+  }
 }
 
 
@@ -499,6 +580,14 @@ void encTask(void *pvParameters) {
             lv_label_set_text(ui_TempNum, TempText);
           }
 
+          if (mqtt.connected()) {
+            mqttTemperatureUpdate = true;
+            int val = lv_arc_get_value(ui_TempArc);
+            char payload[8];
+            snprintf(payload, sizeof(payload), "%d", val);
+            mqtt.publish("ha/thermostat/set_temp", payload);
+          }
+
           // Update servo
           updateServoByTemperature(newTemp);
 
@@ -573,6 +662,14 @@ void encTask(void *pvParameters) {
           } else {
             snprintf(TempText, sizeof(TempText), "  %d%°", newTemp);
             lv_label_set_text(ui_TempNum, TempText);
+          }
+
+          if (mqtt.connected()) {
+            mqttTemperatureUpdate = true;
+            int val = lv_arc_get_value(ui_TempArc);
+            char payload[8];
+            snprintf(payload, sizeof(payload), "%d", val);
+            mqtt.publish("ha/thermostat/set_temp", payload);
           }
 
           // Update servo

@@ -220,7 +220,7 @@ void setup() {
 
   xTaskCreatePinnedToCore(lcdTestTask, "LCD Test", 2048, NULL, 1, &lcdTestTaskHandle, 0);
   if (lcdTestTaskHandle != NULL) vTaskSuspend(lcdTestTaskHandle);
-  xTaskCreatePinnedToCore(ledTestTask, "LED Test", 2048, NULL, 1, &ledTestTaskHandle, 0);
+  /* xTaskCreatePinnedToCore(ledTestTask, "LED Test", 2048, NULL, 1, &ledTestTaskHandle, 0); */
   xTaskCreatePinnedToCore(encTask, "ENC", 2048, NULL, 1, &encTaskHandle, 0);
   xTaskCreatePinnedToCore(ioForTestTask, "IO For Test", 1024, NULL, 1, &ioForTestTaskHandle, 0);
 
