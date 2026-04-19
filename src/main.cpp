@@ -6,7 +6,6 @@
 #include <Adafruit_NeoPixel.h>  // For controlling LED
 #include <WiFi.h>
 #include <PubSubClient.h>
-#include <WiFiUdp.h>
 
 #include <Adafruit_SSD1306.h>
 
@@ -17,9 +16,6 @@
 
 // Forward declarations
 void connectWiFi();
-void sendVolumeCommand(int volume);
-void sendServoCommand(int angle);
-void updateServoByTemperature(int temp);
 void volumeArcEventCb(lv_event_t *e);
 void tempArcEventCb(lv_event_t *e);
 void processEncoder();
@@ -33,12 +29,24 @@ void initBacklight();
 void ledTestTask(void *pvParameters);
 void mqttCallback(char* topic, byte* payload, unsigned int length);
 void mqttReconnect();
+extern "C" void cycleHvacMode();
+
+// LVGL thread-safety mutex (LVGL is not thread-safe; held around all lv_* calls)
+SemaphoreHandle_t lvglMutex = NULL;
 
 // MQTT
 WiFiClient espClient;
 PubSubClient mqtt(espClient);
 unsigned long lastMqttReconnect = 0;
 bool mqttTemperatureUpdate = false;  // flag to avoid echo-back
+String haMode = "off";
+String haAction = "idle";
+
+// HVAC mode
+const char* hvacModes[] = {"Off", "Heat", "Cool"};           // display label
+const char* hvacModesMqtt[] = {"off", "heat", "cool"};       // HA HVACMode values
+const int hvacModeCount = 3;
+int currentModeIndex = 0;
 
 // I2C pins for the touch screen
 #define TP_I2C_SDA_PIN 6
@@ -159,15 +167,6 @@ static lv_color_t *buf1 = NULL;         // Buffer required by LVGL
 lv_obj_t *current_screen = NULL;        // Pointer to the current screen   // Currently active screen object
 int screen1_index = 1;                  // Main screen index    // Current screen index (0: Volume, 1: Temperature, 2: Brightness)
 
-// Variables related to servo control
-int lastServoAngle = -1; // Record the last servo angle
-
-// Variables related to UDP communication
-WiFiUDP udp;
-const char* ADVANCE_IP = "192.168.50.131";  // IP address of the Advance device, modify as needed
-const int ADVANCE_PORT = 8888;             // UDP port of the Advance device
-int lastVolumeSent = -1;                   // Record the last sent volume value
-
 // Forward declarations: LVGL slider event callbacks
 void volumeArcEventCb(lv_event_t *e);
 // void volumeIconEventCb(lv_event_t *e);
@@ -208,6 +207,8 @@ void setup() {
   pinMode(ENCODER_B_PIN, INPUT);
   pinMode(SWITCH_PIN, INPUT_PULLUP);    // Set switch (press) pin -- (with interrupt) buttonISR
   attachInterrupt(digitalPinToInterrupt(SWITCH_PIN), buttonISR, CHANGE);
+
+  lvglMutex = xSemaphoreCreateRecursiveMutex();
 
   lv_init();        // Initialize LVGL
 
@@ -256,14 +257,7 @@ void setup() {
   delay(500);
   initBacklight(); // Initialize backlight (controlled via PWM)
 
-  xTaskCreatePinnedToCore(ledTestTask, "LED Test", 2048, NULL, 1, &ledTestTaskHandle, 0);
   xTaskCreatePinnedToCore(encTask, "ENC", 2048, NULL, 1, &encTaskHandle, 0);
-
-  // Initialize servo control variables
-  Serial.println("Initializing servo control...");
-  lastServoAngle = 0;
-  
-  Serial.println("Servo control initialization completed");
 
   Serial.println("Settings completed, ready to connect to WiFi...");
   connectWiFi();
@@ -271,18 +265,14 @@ void setup() {
   // MQTT setup
   mqtt.setServer(mqtt_server, mqtt_port);
   mqtt.setCallback(mqttCallback);
-
-  // After WiFi is connected, get the IP address of the Advance device
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.println("WiFi connected successfully, preparing for UDP communication...");
-    Serial.print("Local IP address: ");
-    Serial.println(WiFi.localIP());
-  }
 }
 
 
 void loop() {
-  lv_timer_handler(); /* let the GUI do its work */
+  if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+    lv_timer_handler(); /* let the GUI do its work */
+    xSemaphoreGiveRecursive(lvglMutex);
+  }
   delay(5);
 
   // MQTT maintenance
@@ -322,36 +312,59 @@ void connectWiFi() {
 
 // MQTT callback — receives messages from Home Assistant
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
-  String msg;
-  for (unsigned int i = 0; i < length; i++) {
-    msg += (char)payload[i];
-  }
-  Serial.printf("MQTT [%s]: %s\n", topic, msg.c_str());
-
-  if (String(topic) == "ha/thermostat/current_temp") {
-    // Update current temp — for now just log it
-    float temp = msg.toFloat();
-    Serial.printf("HA current temp: %.1f\n", temp);
-  }
-  else if (String(topic) == "ha/thermostat/target_temp") {
-    float temp = msg.toFloat();
-    if (!mqttTemperatureUpdate) {
-      // Convert Fahrenheit to arc value (0-200 range)
-      // Adjust this mapping to match your arc range
-      int arcVal = (int)temp;
-      lv_arc_set_value(ui_TempArc, arcVal);
-      char tempText[8];
-      snprintf(tempText, sizeof(tempText), " %d°", arcVal);
-      lv_label_set_text(ui_TempNum, tempText);
+    String msg;
+    for (unsigned int i = 0; i < length; i++) {
+        msg += (char)payload[i];
     }
-    mqttTemperatureUpdate = false;
-  }
-  else if (String(topic) == "ha/thermostat/mode") {
-    Serial.printf("HA mode: %s\n", msg.c_str());
-  }
-  else if (String(topic) == "ha/thermostat/action") {
-    Serial.printf("HA action: %s\n", msg.c_str());
-  }
+    Serial.printf("MQTT [%s]: %s\n", topic, msg.c_str());
+
+    if (String(topic) == "ha/thermostat/current_temp") {
+        float temp = msg.toFloat();
+        Serial.printf("HA current temp: %.1f\n", temp);
+        char tempText[16];
+        snprintf(tempText, sizeof(tempText), "%.0f°F", temp);
+        if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+            lv_label_set_text(ui_CurrentTemp, tempText);
+            xSemaphoreGiveRecursive(lvglMutex);
+        }
+    }
+    else if (String(topic) == "ha/thermostat/target_temp") {
+        float temp = msg.toFloat();
+        Serial.printf("HA target temp: %.1f\n", temp);
+        if (!mqttTemperatureUpdate) {
+            int arcVal = (int)(temp * 2.0);  // convert °F to arc range
+            char tempText[16];
+            snprintf(tempText, sizeof(tempText), "%.1f°", temp);
+            if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+                lv_arc_set_value(ui_TempArc, arcVal);
+                lv_label_set_text(ui_TempNum, tempText);
+                xSemaphoreGiveRecursive(lvglMutex);
+            }
+        }
+        mqttTemperatureUpdate = false;
+    }
+    else if (String(topic) == "ha/thermostat/mode") {
+        Serial.printf("HA mode: %s\n", msg.c_str());
+        haMode = msg;
+        // Update mode button label
+        if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+            if (msg == "heat") {
+                lv_label_set_text(ui_Label11, "Heat");
+                lv_obj_set_style_bg_color(ui_screen3ReturnBt, lv_color_hex(0x663300), LV_PART_MAIN | LV_STATE_DEFAULT);
+            } else if (msg == "cool") {
+                lv_label_set_text(ui_Label11, "Cool");
+                lv_obj_set_style_bg_color(ui_screen3ReturnBt, lv_color_hex(0x1A3A66), LV_PART_MAIN | LV_STATE_DEFAULT);
+            } else {
+                lv_label_set_text(ui_Label11, "Off");
+                lv_obj_set_style_bg_color(ui_screen3ReturnBt, lv_color_hex(0x333333), LV_PART_MAIN | LV_STATE_DEFAULT);
+            }
+            xSemaphoreGiveRecursive(lvglMutex);
+        }
+    }
+    else if (String(topic) == "ha/thermostat/action") {
+        Serial.printf("HA action: %s\n", msg.c_str());
+        haAction = msg;
+    }
 }
 
 void mqttReconnect() {
@@ -368,70 +381,7 @@ void mqttReconnect() {
   }
 }
 
-// Send volume control command to Advance device
-void sendVolumeCommand(int volume) {
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("WiFi not connected, cannot send volume command");
-    return;
-  }
-  
-  // Construct volume control command
-  String command = "VOLUME:" + String(volume);
-  
-  // Send UDP packet
-  udp.beginPacket(ADVANCE_IP, ADVANCE_PORT);
-  udp.write((uint8_t*)command.c_str(), command.length());
-  bool sent = udp.endPacket();
-  
-  if (sent) {
-    Serial.printf("Volume command sent successfully: %s\n", command.c_str());
-  } else {
-    Serial.println("Failed to send volume command");
-  }
-}
-
-// Send servo control command to Advance device
-void sendServoCommand(int angle) {
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("WiFi not connected, cannot send servo command");
-    return;
-  }
-  // Construct servo control command
-  String command = "SERVO:" + String(angle);
-  // Send UDP packet
-  udp.beginPacket(ADVANCE_IP, ADVANCE_PORT);
-  udp.write((uint8_t*)command.c_str(), command.length());
-  bool sent = udp.endPacket();
-
-  if (sent) {
-    Serial.printf("Servo command sent successfully: %s\n", command.c_str());
-  } else {
-    Serial.println("Failed to send servo command");
-  }
-}
-
-void updateServoByTemperature(int temp) {
-  // Constrain temperature to 0-180 range (only use 0-180; 180-200 only for display)
-  temp = constrain(temp, 0, 180);
-  
-  // Map 0-180 temperature range to 0-180 servo angle
-  int servoAngle = map(temp, 0, 180, 0, 180);
-  
-  // Check if update is needed
-  if (servoAngle == lastServoAngle) return;
-  
-  // Save current servo angle
-  lastServoAngle = servoAngle;
-  
-  // Send servo command to Advance device
-  sendServoCommand(servoAngle);
-  
-  // Debug output
-  Serial.printf("Temperature: %d°C → Servo angle: %d°\n", temp, servoAngle);
-}
-
-
-// Volume slider event: update value and send via UDP to Advance
+// Volume slider event: update value
 void volumeArcEventCb(lv_event_t *e) {
   if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
   lv_obj_t *arc = lv_event_get_target(e);
@@ -447,37 +397,24 @@ void volumeArcEventCb(lv_event_t *e) {
     lv_label_set_text(ui_VolNum, volText);
   }
 
-  // Send to Advance (only if value changed)
-  if (value != lastVolumeSent) {
-    sendVolumeCommand(value);
-    lastVolumeSent = value;
-  }
 }
 
-// Temperature slider event: update temperature text and control servo
+// Temperature slider (touch) event: update label and publish to HA
 void tempArcEventCb(lv_event_t *e) {
   if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
   lv_obj_t *arc = lv_event_get_target(e);
-  int value = lv_arc_get_value(arc); // 0-200
+  int value = lv_arc_get_value(arc); // 100-180 → 50.0-90.0 °F
+  float actualTemp = value / 2.0;
 
-  // Update temperature text (consistent with existing format)
-  char tempText[8];
-  if (value >= 100 && value <= 200) {
-    snprintf(tempText, sizeof(tempText), " %d%°", value);
-    lv_label_set_text(ui_TempNum, tempText);
-  } else {
-    snprintf(tempText, sizeof(tempText), "  %d%°", value);
-    lv_label_set_text(ui_TempNum, tempText);
-  }
-
-  // Control servo (only use 0-180 range)
-  updateServoByTemperature(value);
+  char tempText[16];
+  snprintf(tempText, sizeof(tempText), "%.1f°", actualTemp);
+  lv_label_set_text(ui_TempNum, tempText);
 
   // Publish to Home Assistant via MQTT
   if (mqtt.connected()) {
     mqttTemperatureUpdate = true;
     char payload[8];
-    snprintf(payload, sizeof(payload), "%d", value);
+    snprintf(payload, sizeof(payload), "%.1f", actualTemp);
     mqtt.publish("ha/thermostat/set_temp", payload);
   }
 }
@@ -490,11 +427,27 @@ int lastStateCLK;           // Previous CLK pin state
 String currentDir = "";     // Current rotation direction string (for debugging)
 bool one_test = false;      // Prevents a single false trigger
 
+// Cycle HVAC mode (Off → Heat → Cool → Off) and update the mode label
+extern "C" void cycleHvacMode() {
+  currentModeIndex = (currentModeIndex + 1) % hvacModeCount;
+  if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+    lv_label_set_text(ui_Label11, hvacModes[currentModeIndex]);
+    xSemaphoreGiveRecursive(lvglMutex);
+  }
+  Serial.printf("HVAC mode: %s\n", hvacModes[currentModeIndex]);
+
+  if (mqtt.connected()) {
+    mqtt.publish("ha/thermostat/set_mode", hvacModesMqtt[currentModeIndex]);
+  }
+}
+
 // Click to execute function
 void performClickAction() {
   // Serial.println("Click");
   current_screen = lv_scr_act();
-  if (current_screen == ui_Screen1) {
+  if (current_screen == ui_Screen3) {
+    cycleHvacMode();
+  } else if (current_screen == ui_Screen1) {
     if (screen1_index == 0) {
       _ui_screen_change(&ui_Screen2, LV_SCR_LOAD_ANIM_FADE_ON, 200, 0, &ui_Screen2_screen_init);
 
@@ -531,7 +484,10 @@ void encTask(void *pvParameters) {
     // If last and current state of CLK are different, then pulse occurred
     // React to only 1 state change to avoid double count
     if (currentStateCLK != lastStateCLK && currentStateCLK == 1) {      // Detect CLK pin state change (rotation), current state is HIGH (rising edge)
-      current_screen = lv_scr_act();
+      if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+        current_screen = lv_scr_act();
+        xSemaphoreGiveRecursive(lvglMutex);
+      }
       // If the DT state is different than the CLK state then
       // the encoder is rotating CCW so decrement
       // Read DT pin state to determine rotation direction --- DT: 42  
@@ -542,77 +498,68 @@ void encTask(void *pvParameters) {
         position_tmp = 1;             // Mark as clockwise
 
         if (current_screen == ui_Screen2) {
-          int currentVol = lv_arc_get_value(ui_VolumeArc);            // Get current volume value from the dial
-          Serial.printf(" ++ currentVol = %d\n", currentVol);
-          int newVol = (currentVol + 5) > 100 ? 100 : currentVol + 5; // Increase by 5, not exceeding 100
-          Serial.printf(" ++ END currentVol = %d\n", newVol);
-          lv_arc_set_value(ui_VolumeArc, newVol);
-
-          volumeValue = newVol; // Sync global volume
-
-          char volText[8];
-          if (newVol == 100) {
-            snprintf(volText, sizeof(volText), "%d%%", newVol);
+          if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+            int currentVol = lv_arc_get_value(ui_VolumeArc);
+            int newVol = (currentVol + 5) > 100 ? 100 : currentVol + 5;
+            lv_arc_set_value(ui_VolumeArc, newVol);
+            volumeValue = newVol;
+            char volText[8];
+            if (newVol == 100) {
+              snprintf(volText, sizeof(volText), "%d%%", newVol);
+            } else {
+              snprintf(volText, sizeof(volText), " %d%%", newVol);
+            }
             lv_label_set_text(ui_VolNum, volText);
-          } else {
-            snprintf(volText, sizeof(volText), " %d%%", newVol);
-            lv_label_set_text(ui_VolNum, volText);
+            xSemaphoreGiveRecursive(lvglMutex);
           }
 
-          // Send volume command to Advance device
-          if (newVol != lastVolumeSent) {
-            sendVolumeCommand(newVol);
-            lastVolumeSent = newVol;
-          }
-          
         } else if (current_screen == ui_Screen3) {
-          int currentTemp = lv_arc_get_value(ui_TempArc);
-          Serial.printf(" ++ currentVol = %d\n", currentTemp);
-          int newTemp = (currentTemp + 5) > 200 ? 200 : currentTemp + 5;
-          Serial.printf(" ++ END currentVol = %d\n", newTemp);
-          lv_arc_set_value(ui_TempArc, newTemp);
-          char TempText[8];
-          if (newTemp >= 100 && newTemp <= 200) {
-            snprintf(TempText, sizeof(TempText), " %d%°", newTemp);
+          int newTemp = 0;
+          bool updated = false;
+          if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+            int currentTemp = lv_arc_get_value(ui_TempArc);
+            newTemp = (currentTemp + 1) > 180 ? 180 : currentTemp + 1;
+            lv_arc_set_value(ui_TempArc, newTemp);
+            char TempText[16];
+            snprintf(TempText, sizeof(TempText), "%.1f°", newTemp / 2.0);
             lv_label_set_text(ui_TempNum, TempText);
-          } else {
-            snprintf(TempText, sizeof(TempText), "  %d%°", newTemp);
-            lv_label_set_text(ui_TempNum, TempText);
+            xSemaphoreGiveRecursive(lvglMutex);
+            updated = true;
           }
 
-          if (mqtt.connected()) {
+          if (updated && mqtt.connected()) {
             mqttTemperatureUpdate = true;
-            int val = lv_arc_get_value(ui_TempArc);
+            float actualTemp = newTemp / 2.0;
             char payload[8];
-            snprintf(payload, sizeof(payload), "%d", val);
+            snprintf(payload, sizeof(payload), "%.1f", actualTemp);
             mqtt.publish("ha/thermostat/set_temp", payload);
           }
 
-          // Update servo
-          updateServoByTemperature(newTemp);
-
         } else if (current_screen == ui_Screen4) {
-          int currentLight = lv_arc_get_value(ui_lightArc);
-          Serial.printf(" ++ currentLight = %d\n", currentLight);
-          int newLight = (currentLight + 5) > 100 ? 100 : currentLight + 5;
-          Serial.printf(" ++ END currentLight = %d\n", newLight);
-          lv_arc_set_value(ui_lightArc, newLight);
-
-          lightValue = newLight; // Sync global brightness
-
-          char LightText[8];
-          if (newLight == 100) {
-            snprintf(LightText, sizeof(LightText), "%d%%", newLight);
+          int newLight = 0;
+          bool updated = false;
+          if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+            int currentLight = lv_arc_get_value(ui_lightArc);
+            newLight = (currentLight + 5) > 100 ? 100 : currentLight + 5;
+            lv_arc_set_value(ui_lightArc, newLight);
+            lightValue = newLight;
+            char LightText[8];
+            if (newLight == 100) {
+              snprintf(LightText, sizeof(LightText), "%d%%", newLight);
+            } else {
+              snprintf(LightText, sizeof(LightText), " %d%%", newLight);
+            }
             lv_label_set_text(ui_LightNum, LightText);
-          } else {
-            snprintf(LightText, sizeof(LightText), " %d%%", newLight);
-            lv_label_set_text(ui_LightNum, LightText);
+            xSemaphoreGiveRecursive(lvglMutex);
+            updated = true;
           }
 
-          int pwm_value = (newLight * 255) / 100;
-          ledcSetup(pwmChannel, pwmFreq, pwmResolution);
-          ledcAttachPin(SCREEN_BACKLIGHT_PIN, pwmChannel);
-          ledcWrite(pwmChannel, pwm_value);
+          if (updated) {
+            int pwm_value = (newLight * 255) / 100;
+            ledcSetup(pwmChannel, pwmFreq, pwmResolution);
+            ledcAttachPin(SCREEN_BACKLIGHT_PIN, pwmChannel);
+            ledcWrite(pwmChannel, pwm_value);
+          }
         }
 
         counter++;                // Increment counter
@@ -625,78 +572,68 @@ void encTask(void *pvParameters) {
         }
 
         if (current_screen == ui_Screen2) {
-          int currentVol = lv_arc_get_value(ui_VolumeArc);
-          Serial.printf(" -- currentVol = %d\n", currentVol);
-          int newVol = (currentVol - 5) < 0 ? 0 : currentVol - 5;
-          Serial.printf(" -- END currentVol = %d\n", newVol);
-          lv_arc_set_value(ui_VolumeArc, newVol);
-
-          volumeValue = newVol; // Sync global volume
-
-          char volText[8];
-          if (newVol == 100) {
-            snprintf(volText, sizeof(volText), "%d%%", newVol);
+          if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+            int currentVol = lv_arc_get_value(ui_VolumeArc);
+            int newVol = (currentVol - 5) < 0 ? 0 : currentVol - 5;
+            lv_arc_set_value(ui_VolumeArc, newVol);
+            volumeValue = newVol;
+            char volText[8];
+            if (newVol == 100) {
+              snprintf(volText, sizeof(volText), "%d%%", newVol);
+            } else {
+              snprintf(volText, sizeof(volText), " %d%%", newVol);
+            }
             lv_label_set_text(ui_VolNum, volText);
-          } else {
-            snprintf(volText, sizeof(volText), " %d%%", newVol);
-            lv_label_set_text(ui_VolNum, volText);
-          }
-
-          // Send volume command to Advance device
-          if (newVol != lastVolumeSent) {
-            sendVolumeCommand(newVol);
-            lastVolumeSent = newVol;
+            xSemaphoreGiveRecursive(lvglMutex);
           }
 
         } else if (current_screen == ui_Screen3) {
-          int currentTemp = lv_arc_get_value(ui_TempArc);
-          Serial.printf(" -- currentVol = %d\n", currentTemp);
-          int newTemp = (currentTemp - 5) < 0 ? 0 : currentTemp - 5;
-          Serial.printf(" -- END currentVol = %d\n", newTemp);
-          lv_arc_set_value(ui_TempArc, newTemp);
-
-          char TempText[8];
-          if (newTemp >= 100 && newTemp <= 200) {
-            snprintf(TempText, sizeof(TempText), " %d%°", newTemp);
+          int newTemp = 0;
+          bool updated = false;
+          if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+            int currentTemp = lv_arc_get_value(ui_TempArc);
+            newTemp = (currentTemp - 1) < 100 ? 100 : currentTemp - 1;
+            lv_arc_set_value(ui_TempArc, newTemp);
+            char TempText[16];
+            snprintf(TempText, sizeof(TempText), "%.1f°", newTemp / 2.0);
             lv_label_set_text(ui_TempNum, TempText);
-          } else {
-            snprintf(TempText, sizeof(TempText), "  %d%°", newTemp);
-            lv_label_set_text(ui_TempNum, TempText);
+            xSemaphoreGiveRecursive(lvglMutex);
+            updated = true;
           }
 
-          if (mqtt.connected()) {
+          if (updated && mqtt.connected()) {
             mqttTemperatureUpdate = true;
-            int val = lv_arc_get_value(ui_TempArc);
+            float actualTemp = newTemp / 2.0;
             char payload[8];
-            snprintf(payload, sizeof(payload), "%d", val);
+            snprintf(payload, sizeof(payload), "%.1f", actualTemp);
             mqtt.publish("ha/thermostat/set_temp", payload);
           }
 
-          // Update servo
-          updateServoByTemperature(newTemp);
-
         } else if (current_screen == ui_Screen4) {
-          int currentLight = lv_arc_get_value(ui_lightArc);
-          Serial.printf(" -- currentLight = %d\n", currentLight);
-          int newLight = (currentLight - 5) < 0 ? 0 : currentLight - 5;
-          Serial.printf(" -- END currentLight = %d\n", newLight);
-          lv_arc_set_value(ui_lightArc, newLight);
-
-          lightValue = newLight; // Sync global brightness
-
-          char LightText[8];
-          if (newLight == 100) {
-            snprintf(LightText, sizeof(LightText), "%d%%", newLight);
+          int newLight = 0;
+          bool updated = false;
+          if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+            int currentLight = lv_arc_get_value(ui_lightArc);
+            newLight = (currentLight - 5) < 0 ? 0 : currentLight - 5;
+            lv_arc_set_value(ui_lightArc, newLight);
+            lightValue = newLight;
+            char LightText[8];
+            if (newLight == 100) {
+              snprintf(LightText, sizeof(LightText), "%d%%", newLight);
+            } else {
+              snprintf(LightText, sizeof(LightText), " %d%%", newLight);
+            }
             lv_label_set_text(ui_LightNum, LightText);
-          } else {
-            snprintf(LightText, sizeof(LightText), " %d%%", newLight);
-            lv_label_set_text(ui_LightNum, LightText);
+            xSemaphoreGiveRecursive(lvglMutex);
+            updated = true;
           }
-          
-          int pwm_value = (newLight * 255) / 100;
-          ledcSetup(pwmChannel, pwmFreq, pwmResolution);
+
+          if (updated) {
+            int pwm_value = (newLight * 255) / 100;
+            ledcSetup(pwmChannel, pwmFreq, pwmResolution);
           ledcAttachPin(SCREEN_BACKLIGHT_PIN, pwmChannel);
           ledcWrite(pwmChannel, pwm_value);
+          }
         }
 
         position_tmp = 0;       // Mark as counterclockwise
@@ -716,13 +653,19 @@ void encTask(void *pvParameters) {
     lastStateCLK = currentStateCLK;
     if (clickCount == 1 && millis() - lastPressTime > doubleClickTime) {
       Serial.println("click ");
-      performClickAction();
-      clickCount = 0; 
+      if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+        performClickAction();
+        xSemaphoreGiveRecursive(lvglMutex);
+      }
+      clickCount = 0;
     }
     if (clickCount >= 2) {
       Serial.println("double click");
-      performDoubleClickAction();
-      clickCount = 0; 
+      if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+        performDoubleClickAction();
+        xSemaphoreGiveRecursive(lvglMutex);
+      }
+      clickCount = 0;
     }
     if (clickCount > 2) {
       clickCount = 0;
@@ -733,7 +676,10 @@ void encTask(void *pvParameters) {
 
 
 void processEncoder() {
-  current_screen = lv_scr_act();
+  if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+    current_screen = lv_scr_act();
+    xSemaphoreGiveRecursive(lvglMutex);
+  }
   if (current_screen == ui_Screen1) {
     if (position_tmp == 1) {  
       if (screen1_index < 2) {
@@ -749,8 +695,11 @@ void processEncoder() {
 
       Serial.printf("cur_index: %d\n", screen1_index);
     }
-    updateScreen(screen1_index);
-    position_tmp = -1; 
+    if (xSemaphoreTakeRecursive(lvglMutex, portMAX_DELAY)) {
+      updateScreen(screen1_index);
+      xSemaphoreGiveRecursive(lvglMutex);
+    }
+    position_tmp = -1;
   }
 }
 

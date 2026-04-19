@@ -3,23 +3,19 @@
 // LVGL version: 8.3.6
 // Project name: SquareLine_Project
 
+#include <stdio.h>
 #include "ui.h"
 
 void s3_arc_event_cb(lv_event_t *e) {
   lv_event_code_t code = lv_event_get_code(e);
   lv_obj_t *arc = lv_event_get_target(e);
-
   if (code == LV_EVENT_VALUE_CHANGED) {
     int value = lv_arc_get_value(arc);
-    char tempText[8];
-    if (value >= 100 && value <= 200) {
-      snprintf(tempText, sizeof(tempText), "%d%°C", value);
-      lv_label_set_text(ui_TempNum, tempText);
-    } else if(value < 100) {
-      snprintf(tempText, sizeof(tempText), " %d%°C", value);
-      lv_label_set_text(ui_TempNum, tempText);
-    }
-  } 
+    float tempF = value / 2.0;
+    char tempText[16];
+    snprintf(tempText, sizeof(tempText), "%.1f°", tempF);
+    lv_label_set_text(ui_TempNum, tempText);
+  }
 }
 
 void ui_Screen3_screen_init(void)
@@ -28,35 +24,62 @@ void ui_Screen3_screen_init(void)
     lv_obj_clear_flag(ui_Screen3, LV_OBJ_FLAG_SCROLLABLE);      /// Flags
     lv_obj_set_style_bg_color(ui_Screen3, lv_color_hex(0x000000), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_opa(ui_Screen3, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_img_src(ui_Screen3, &ui_img_v2_bj_temp_png, LV_PART_MAIN | LV_STATE_DEFAULT);
 
     ui_TempArc = lv_arc_create(ui_Screen3);
-    lv_obj_set_width(ui_TempArc, 176);
-    lv_obj_set_height(ui_TempArc, 181);
-    lv_obj_set_x(ui_TempArc, 1);
-    lv_obj_set_y(ui_TempArc, 1);
+    lv_obj_set_width(ui_TempArc, 220);
+    lv_obj_set_height(ui_TempArc, 220);
+    lv_obj_set_x(ui_TempArc, 0);
+    lv_obj_set_y(ui_TempArc, 0);
     lv_obj_set_align(ui_TempArc, LV_ALIGN_CENTER);
-    lv_arc_set_range(ui_TempArc, 0, 200);
-    lv_arc_set_value(ui_TempArc, 100);
-    lv_obj_set_style_arc_rounded(ui_TempArc, false, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_arc_img_src(ui_TempArc, &ui_img_bar_oven_01_png, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_arc_set_range(ui_TempArc, 100, 180);
+    lv_arc_set_value(ui_TempArc, 144);
+    lv_obj_set_style_arc_rounded(ui_TempArc, true, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_arc_color(ui_TempArc, lv_color_hex(0x333333), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_arc_opa(ui_TempArc, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_arc_width(ui_TempArc, 12, LV_PART_MAIN | LV_STATE_DEFAULT);
 
-    lv_obj_set_style_arc_rounded(ui_TempArc, false, LV_PART_INDICATOR | LV_STATE_DEFAULT);
-    lv_obj_set_style_arc_img_src(ui_TempArc, &ui_img_bar_orange_02_png, LV_PART_INDICATOR | LV_STATE_DEFAULT);
+    lv_obj_set_style_arc_rounded(ui_TempArc, true, LV_PART_INDICATOR | LV_STATE_DEFAULT);
+    lv_obj_set_style_arc_color(ui_TempArc, lv_color_hex(0xFF9F1A), LV_PART_INDICATOR | LV_STATE_DEFAULT);
+    lv_obj_set_style_arc_opa(ui_TempArc, 255, LV_PART_INDICATOR | LV_STATE_DEFAULT);
+    lv_obj_set_style_arc_width(ui_TempArc, 12, LV_PART_INDICATOR | LV_STATE_DEFAULT);
 
     lv_obj_set_style_bg_color(ui_TempArc, lv_color_hex(0xFFFFFF), LV_PART_KNOB | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_opa(ui_TempArc, 0, LV_PART_KNOB | LV_STATE_DEFAULT);
 
     ui_TempNum = lv_label_create(ui_Screen3);
-    lv_obj_set_width(ui_TempNum, 124);
-    lv_obj_set_height(ui_TempNum, 56);
-    lv_obj_set_x(ui_TempNum, 5);
-    lv_obj_set_y(ui_TempNum, 3);
+    lv_obj_set_width(ui_TempNum, 160);
+    lv_obj_set_height(ui_TempNum, LV_SIZE_CONTENT);
+    lv_obj_set_x(ui_TempNum, 0);
+    lv_obj_set_y(ui_TempNum, -10);
     lv_obj_set_align(ui_TempNum, LV_ALIGN_CENTER);
-    lv_label_set_text(ui_TempNum, "100°C");
+    lv_label_set_text(ui_TempNum, "72.0°");
     lv_obj_set_style_text_color(ui_TempNum, lv_color_hex(0xFF9F1A), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_text_opa(ui_TempNum, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_text_font(ui_TempNum, &lv_font_montserrat_40, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_align(ui_TempNum, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(ui_TempNum, &lv_font_montserrat_48, LV_PART_MAIN | LV_STATE_DEFAULT);
+
+    ui_CurrentTemp = lv_label_create(ui_Screen3);
+    lv_obj_set_width(ui_CurrentTemp, 120);
+    lv_obj_set_height(ui_CurrentTemp, LV_SIZE_CONTENT);
+    lv_obj_set_x(ui_CurrentTemp, 0);
+    lv_obj_set_y(ui_CurrentTemp, -50);
+    lv_obj_set_align(ui_CurrentTemp, LV_ALIGN_CENTER);
+    lv_label_set_text(ui_CurrentTemp, "--°F");
+    lv_obj_set_style_text_color(ui_CurrentTemp, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_opa(ui_CurrentTemp, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_align(ui_CurrentTemp, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(ui_CurrentTemp, &lv_font_montserrat_24, LV_PART_MAIN | LV_STATE_DEFAULT);
+
+    ui_SetLabel = lv_label_create(ui_Screen3);
+    lv_obj_set_width(ui_SetLabel, LV_SIZE_CONTENT);
+    lv_obj_set_height(ui_SetLabel, LV_SIZE_CONTENT);
+    lv_obj_set_x(ui_SetLabel, 0);
+    lv_obj_set_y(ui_SetLabel, 18);
+    lv_obj_set_align(ui_SetLabel, LV_ALIGN_CENTER);
+    lv_label_set_text(ui_SetLabel, "SET TO");
+    lv_obj_set_style_text_color(ui_SetLabel, lv_color_hex(0x666666), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_opa(ui_SetLabel, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_font(ui_SetLabel, &lv_font_montserrat_12, LV_PART_MAIN | LV_STATE_DEFAULT);
 
     ui_Image6 = lv_img_create(ui_Screen3);
     lv_img_set_src(ui_Image6, &ui_img_icon_temp_40_png);
@@ -67,6 +90,7 @@ void ui_Screen3_screen_init(void)
     lv_obj_set_align(ui_Image6, LV_ALIGN_CENTER);
     lv_obj_add_flag(ui_Image6, LV_OBJ_FLAG_ADV_HITTEST);     /// Flags
     lv_obj_clear_flag(ui_Image6, LV_OBJ_FLAG_SCROLLABLE);      /// Flags
+    lv_obj_add_flag(ui_Image6, LV_OBJ_FLAG_HIDDEN);
 
     ui_Label8 = lv_label_create(ui_Screen3);
     lv_obj_set_width(ui_Label8, LV_SIZE_CONTENT);   /// 1
@@ -77,14 +101,15 @@ void ui_Screen3_screen_init(void)
     lv_label_set_text(ui_Label8, "Temp");
     lv_obj_set_style_text_color(ui_Label8, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_text_opa(ui_Label8, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_add_flag(ui_Label8, LV_OBJ_FLAG_HIDDEN);
 
     ui_screen3ReturnBt = lv_btn_create(ui_Screen3);
-    lv_obj_set_width(ui_screen3ReturnBt, 60);
-    lv_obj_set_height(ui_screen3ReturnBt, 24);
+    lv_obj_set_width(ui_screen3ReturnBt, 90);
+    lv_obj_set_height(ui_screen3ReturnBt, 36);
     lv_obj_set_x(ui_screen3ReturnBt, 0);
     lv_obj_set_y(ui_screen3ReturnBt, 72);
     lv_obj_set_align(ui_screen3ReturnBt, LV_ALIGN_CENTER);
-    lv_obj_set_style_bg_color(ui_screen3ReturnBt, lv_color_hex(0x7A8A99), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_color(ui_screen3ReturnBt, lv_color_hex(0x333333), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_opa(ui_screen3ReturnBt, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_shadow_color(ui_screen3ReturnBt, lv_color_hex(0x000000), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_shadow_opa(ui_screen3ReturnBt, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -95,8 +120,8 @@ void ui_Screen3_screen_init(void)
     lv_obj_set_x(ui_Label11, 0);
     lv_obj_set_y(ui_Label11, 71);
     lv_obj_set_align(ui_Label11, LV_ALIGN_CENTER);
-    lv_label_set_text(ui_Label11, "Return");
-    lv_obj_set_style_text_font(ui_Label11, &lv_font_montserrat_14, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_label_set_text(ui_Label11, "Off");
+    lv_obj_set_style_text_font(ui_Label11, &lv_font_montserrat_18, LV_PART_MAIN | LV_STATE_DEFAULT);
 
     ui_Button7 = lv_btn_create(ui_Screen3);
     lv_obj_set_width(ui_Button7, 27);
@@ -167,4 +192,8 @@ void ui_Screen3_screen_init(void)
     lv_obj_add_event_cb(ui_screen3ReturnBt, ui_event_screen3ReturnBt, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(ui_TempArc, s3_arc_event_cb, LV_EVENT_ALL, NULL);
 
+    // Bring the mode button (and its label) above the decorative ui_Button7..18
+    // so they don't swallow its touch events.
+    lv_obj_move_foreground(ui_screen3ReturnBt);
+    lv_obj_move_foreground(ui_Label11);
 }

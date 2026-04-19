@@ -73,6 +73,8 @@ void ui_Screen3_screen_init(void);
 extern lv_obj_t * ui_Screen3;
 extern lv_obj_t * ui_TempArc;
 extern lv_obj_t * ui_TempNum;
+extern lv_obj_t * ui_CurrentTemp;
+extern lv_obj_t * ui_SetLabel;
 extern lv_obj_t * ui_Image6;
 extern lv_obj_t * ui_Label8;
 void ui_event_screen3ReturnBt(lv_event_t * e);

@@ -67,6 +67,8 @@ void ui_Screen3_screen_init(void);
 lv_obj_t * ui_Screen3;
 lv_obj_t * ui_TempArc;
 lv_obj_t * ui_TempNum;
+lv_obj_t * ui_CurrentTemp;
+lv_obj_t * ui_SetLabel;
 lv_obj_t * ui_Image6;
 lv_obj_t * ui_Label8;
 void ui_event_screen3ReturnBt(lv_event_t * e);
@@ -136,7 +138,7 @@ const lv_img_dsc_t * ui_imgset_power_on_light_400_[1] = {&ui_img_power_on_light_
 
 void anim_end_cb(lv_anim_t * anim)
 {
-  _ui_screen_change(&ui_Screen1, LV_SCR_LOAD_ANIM_FADE_ON, 500, 0, &ui_Screen1_screen_init);
+  _ui_screen_change(&ui_Screen3, LV_SCR_LOAD_ANIM_FADE_ON, 500, 0, &ui_Screen3_screen_init);
 }
 
 ///////////////////// ANIMATIONS ////////////////////
@@ -484,12 +486,13 @@ void ui_event_screen2ReturnBt(lv_event_t * e)
     }
 }
 
+extern void cycleHvacMode();
 void ui_event_screen3ReturnBt(lv_event_t * e)
 {
     lv_event_code_t event_code = lv_event_get_code(e);
 
     if(event_code == LV_EVENT_RELEASED) {
-        _ui_screen_change(&ui_Screen1, LV_SCR_LOAD_ANIM_FADE_ON, 200, 0, &ui_Screen1_screen_init);
+        cycleHvacMode();
     }
 }
 
